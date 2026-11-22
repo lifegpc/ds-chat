@@ -18,7 +18,7 @@ interface D1Database {
 
 interface R2Object {
   body: ReadableStream<Uint8Array>
-  httpMetadata?: { contentType?: string }
+  httpMetadata?: { contentType?: string; contentEncoding?: string }
   size: number
 }
 
@@ -28,7 +28,7 @@ interface R2Bucket {
   put(
     key: string,
     value: ArrayBuffer,
-    options?: { httpMetadata?: { contentType?: string } }
+    options?: { httpMetadata?: { contentType?: string; contentEncoding?: string } }
   ): Promise<unknown>
   delete(key: string): Promise<void>
 }
@@ -40,6 +40,7 @@ interface Env {
   ACCESS_TEAM_DOMAIN: string
   ACCESS_AUD: string
   SETTINGS_ENCRYPTION_KEY: string
+  R2_FILE_COMPRESSION?: string
   DEV_AUTH_BYPASS?: string
 }
 
@@ -95,6 +96,26 @@ const hex = (value: ArrayBuffer) =>
   [...new Uint8Array(value)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 
 const sha256 = async (value: BufferSource) => hex(await crypto.subtle.digest('SHA-256', value))
+
+const MAX_R2_COMPRESSION_SIZE = 32 * 1024 * 1024
+
+/** Best-effort gzip for new objects. Hashes and D1 sizes always describe the original bytes. */
+const compressForR2 = async (data: ArrayBuffer, env: Env) => {
+  if (env.R2_FILE_COMPRESSION !== 'true' || data.byteLength > MAX_R2_COMPRESSION_SIZE) {
+    return { data, contentEncoding: undefined }
+  }
+  try {
+    const compressed = await new Response(
+      new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'))
+    ).arrayBuffer()
+    return compressed.byteLength < data.byteLength
+      ? { data: compressed, contentEncoding: 'gzip' }
+      : { data, contentEncoding: undefined }
+  } catch {
+    // Compression is optional; a compression failure must not prevent storing the original file.
+    return { data, contentEncoding: undefined }
+  }
+}
 
 const normalizedDomain = (value: string) =>
   value.replace(/^https?:\/\//, '').replace(/\/$/, '')
@@ -709,7 +730,13 @@ const routeApi = async (request: Request, env: Env, userId: string) => {
         return error('file_busy', 503)
       }
       if (!(await env.FILES.head(objectKey))) {
-        await env.FILES.put(objectKey, data, { httpMetadata: { contentType: mimeType } })
+        const stored = await compressForR2(data, env)
+        await env.FILES.put(objectKey, stored.data, {
+          httpMetadata: {
+            contentType: mimeType,
+            ...(stored.contentEncoding ? { contentEncoding: stored.contentEncoding } : {}),
+          },
+        })
       }
       return new Response(null, { status: 204 })
     }
@@ -734,7 +761,13 @@ const routeApi = async (request: Request, env: Env, userId: string) => {
       if (!object) {
         return error('file_not_ready', 503)
       }
-      return new Response(object.body, {
+      const body =
+        object.httpMetadata?.contentEncoding?.toLowerCase() === 'gzip'
+          ? object.body.pipeThrough(
+              new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>
+            )
+          : object.body
+      return new Response(body, {
         headers: {
           'Content-Type': row.mime_type || object.httpMetadata?.contentType || 'application/octet-stream',
           'Cache-Control': 'private, max-age=3600',

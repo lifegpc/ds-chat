@@ -57,6 +57,7 @@ pnpm worker:dev
 
 - API Key 单独用 AES-GCM 加密后存 D1；密钥只存在 Worker secret。其他偏好、会话和文件别名均按 Access `sub` 隔离。
 - R2 对象键为 `sha256/<内容哈希>`，同一内容跨会话、跨账户只存一份。D1 文件别名和会话引用仍按账户隔离，R2 bucket 不公开。
+- 可在 `wrangler.toml` 中将 `R2_FILE_COMPRESSION` 设为 `"true"`，启用新上传文件的 gzip 压缩。仅在压缩后更小时存入压缩内容；大于 32 MiB 的文件跳过压缩。哈希和 D1 文件大小仍按原始字节计算，读取时 Worker 会透明解压。默认值 `"false"` 会关闭压缩；已有 R2 对象不会自动重新压缩。
 - 删除会话时先移除该会话的文件引用；只有在所有会话和导入暂存都不再引用哈希后才删除 R2 对象。
 - 会话同步维护 DeepSeek Files API 的 `file_id` 引用索引；删除会话或替换历史后，只删除已无任何会话引用的 DeepSeek 文件。升级时由 D1 migration 回填已有会话的文件引用。
 - 会话列表每页读取 40 条，并使用覆盖索引 `(user_id, updated_at DESC, id DESC, title, created_at)`；滚动使用键集游标，不读会话 JSON。文件、导入、会话引用和对象清理使用对应的主键或覆盖索引；读取完整会话 JSON 仅发生在打开会话或导入替换时。

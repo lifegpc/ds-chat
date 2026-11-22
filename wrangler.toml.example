@@ -21,3 +21,4 @@ bucket_name = "ds-chat-files"
 [vars]
 ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
 ACCESS_AUD = "REPLACE_WITH_ACCESS_APPLICATION_AUD"
+R2_FILE_COMPRESSION = "false"
