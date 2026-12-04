@@ -1,4 +1,12 @@
-import { createElement, memo, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
+import {
+  createElement,
+  memo,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import clsx from 'clsx'
 import type {
   BlockContent,
@@ -9,6 +17,16 @@ import type {
   Table as TableNode,
 } from 'mdast'
 import { CitationLink } from '../search/CitationLink.js'
+import { useTranslate } from '../../i18n/index.js'
+import { copyText } from '../../utils/clipboard.js'
+import { showToast } from '../base/toastState.js'
+import { IconButton } from '../base/IconButton.js'
+import { Modal } from '../base/Modal.js'
+import {
+  IconCopyOutline16,
+  IconFullscreenOutline16,
+  IconTableOutline16,
+} from '../base/icons.js'
 import { CodeBlock } from './CodeBlock.js'
 import { ImageAsLink, Link } from './Link.js'
 import { InlineMath, MathBlock } from './MathFormula.js'
@@ -42,48 +60,253 @@ const List = memo(function List({ node, loading }: { node: ListNode; loading: bo
   )
 })
 
-const Table = memo(function Table({ node }: { node: TableNode }) {
+const getTableRows = (node: TableNode) => {
+  const columnCount = Math.max(0, ...node.children.map((row) => row.children.length))
+  return node.children.map((row) =>
+    Array.from({ length: columnCount }, (_, index) => row.children[index]?.children ?? [])
+  )
+}
+
+const serializeMarkdownCell = (nodes: PhrasingContent[]): string =>
+  nodes
+    .map((node) => {
+      switch (node.type) {
+        case 'text':
+        case 'inlineCode':
+        case 'inlineMath':
+        case 'html':
+          return node.value
+        case 'break':
+          return '<br>'
+        case 'emphasis':
+          return `*${serializeMarkdownCell(node.children)}*`
+        case 'strong':
+          return `**${serializeMarkdownCell(node.children)}**`
+        case 'delete':
+          return `~~${serializeMarkdownCell(node.children)}~~`
+        case 'link': {
+          const title = node.title ? ` "${node.title.replaceAll('"', '\\"')}"` : ''
+          return `[${serializeMarkdownCell(node.children)}](${node.url}${title})`
+        }
+        case 'image': {
+          const title = node.title ? ` "${node.title.replaceAll('"', '\\"')}"` : ''
+          return `![${node.alt ?? ''}](${node.url}${title})`
+        }
+        case 'citation':
+          return `[${node.source.index}](${node.source.url})`
+        case 'footnoteReference':
+          return node.label ?? node.identifier
+        default:
+          return ''
+      }
+    })
+    .join('')
+
+const serializePlainCell = (nodes: PhrasingContent[]): string =>
+  nodes
+    .map((node) => {
+      switch (node.type) {
+        case 'text':
+        case 'inlineCode':
+        case 'inlineMath':
+        case 'html':
+          return node.value
+        case 'break':
+          return '\n'
+        case 'emphasis':
+        case 'strong':
+        case 'delete':
+        case 'link':
+          return serializePlainCell(node.children)
+        case 'image':
+          return node.alt ?? ''
+        case 'citation':
+          return `[${node.source.index}]`
+        case 'footnoteReference':
+          return node.label ?? node.identifier
+        default:
+          return ''
+      }
+    })
+    .join('')
+
+const markdownTable = (node: TableNode) => {
+  const rows = getTableRows(node).map((row) =>
+    row.map((cell) => serializeMarkdownCell(cell).replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>').trim())
+  )
+  const columnCount = rows[0]?.length ?? 0
+  const separator = Array.from({ length: columnCount }, (_, index) => {
+    switch (node.align?.[index]) {
+      case 'left':
+        return ':---'
+      case 'right':
+        return '---:'
+      case 'center':
+        return ':---:'
+      default:
+        return '---'
+    }
+  })
+  const formatRow = (row: string[]) => `| ${row.join(' | ')} |`
+  return [
+    ...(rows.length > 0 ? [formatRow(rows[0])] : []),
+    formatRow(separator),
+    ...rows.slice(1).map(formatRow),
+  ].join('\n')
+}
+
+const plainTable = (node: TableNode) =>
+  getTableRows(node)
+    .map((row) =>
+      row
+        .map((cell) => serializePlainCell(cell).replace(/[\t\r\n]+/g, ' ').trim())
+        .join('\t')
+    )
+    .join('\n')
+
+const escapeHtml = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+const htmlTable = (node: TableNode) => {
+  const rows = getTableRows(node)
+  return `<table>${rows
+    .map(
+      (row, rowIndex) =>
+        `<tr>${row
+          .map((cell) => {
+            const tag = rowIndex === 0 ? 'th' : 'td'
+            const value = escapeHtml(serializePlainCell(cell)).replace(/\r?\n/g, '<br>')
+            return `<${tag}>${value}</${tag}>`
+          })
+          .join('')}</tr>`
+    )
+    .join('')}</table>`
+}
+
+const TableGrid = memo(function TableGrid({ node }: { node: TableNode }) {
   const columnCount = node.children[0]?.children.length
   return (
-    <div className="markdown-table-wrapper">
-      <table>
-        {node.children[0] ? (
-          <thead>
-            <tr>
-              {node.children[0].children.map((cell, cellIndex) => {
-                return (
-                  <th key={cellIndex}>
-                    <MarkdownPhrasingContent nodes={cell.children} />
-                  </th>
-                )
-              })}
-            </tr>
-          </thead>
-        ) : null}
-        {node.children[1] ? (
-          <tbody>
-            {node.children.slice(1).map((row, rowIndex) => {
-              const curColumnCount = row.children.length || 0
+    <table>
+      {node.children[0] ? (
+        <thead>
+          <tr>
+            {node.children[0].children.map((cell, cellIndex) => {
               return (
-                <tr key={rowIndex}>
-                  {row.children.map((cell, cellIndex) => {
-                    return (
-                      <td key={cellIndex}>
-                        <MarkdownPhrasingContent nodes={cell.children} />
-                      </td>
-                    )
-                  })}
-                  {/* 补齐到列数 */}
-                  {Array.from({ length: columnCount - curColumnCount }).map((_, idx) => (
-                    <td key={`ptd_${idx}`} />
-                  ))}
-                </tr>
+                <th key={cellIndex}>
+                  <MarkdownPhrasingContent nodes={cell.children} />
+                </th>
               )
             })}
-          </tbody>
-        ) : null}
-      </table>
+          </tr>
+        </thead>
+      ) : null}
+      {node.children[1] ? (
+        <tbody>
+          {node.children.slice(1).map((row, rowIndex) => {
+            const curColumnCount = row.children.length || 0
+            return (
+              <tr key={rowIndex}>
+                {row.children.map((cell, cellIndex) => {
+                  return (
+                    <td key={cellIndex}>
+                      <MarkdownPhrasingContent nodes={cell.children} />
+                    </td>
+                  )
+                })}
+                {/* 补齐到列数 */}
+                {Array.from({ length: columnCount - curColumnCount }).map((_, idx) => (
+                  <td key={`ptd_${idx}`} />
+                ))}
+              </tr>
+            )
+          })}
+        </tbody>
+      ) : null}
+    </table>
+  )
+})
+
+const Table = memo(function Table({ node }: { node: TableNode }) {
+  const t = useTranslate()
+  const [fullscreen, setFullscreen] = useState(false)
+  const copyMarkdown = async () => {
+    showToast((await copyText(markdownTable(node))) ? { key: 'copied' } : { key: 'copyFailed' })
+  }
+  const copyExcel = async () => {
+    const plain = plainTable(node)
+    let copied = false
+    try {
+      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([htmlTable(node)], { type: 'text/html' }),
+            'text/plain': new Blob([plain], { type: 'text/plain' }),
+          }),
+        ])
+        copied = true
+      }
+    } catch {
+      copied = false
+    }
+    if (!copied) {
+      copied = await copyText(plain)
+    }
+    showToast(copied ? { key: 'copied' } : { key: 'copyFailed' })
+  }
+  const toolbar = (showFullscreen: boolean) => (
+    <div className="markdown-table-toolbar" role="toolbar" aria-label={t('markdownTableActions')}>
+      {showFullscreen ? (
+        <IconButton
+          icon={<IconFullscreenOutline16 />}
+          tooltip={t('markdownTableFullscreen')}
+          onClick={() => setFullscreen(true)}
+        />
+      ) : null}
+      <IconButton
+        icon={<IconCopyOutline16 />}
+        tooltip={t('markdownTableCopyMarkdown')}
+        onClick={() => void copyMarkdown()}
+      />
+      <IconButton
+        icon={<IconTableOutline16 />}
+        tooltip={t('markdownTableCopyExcel')}
+        onClick={() => void copyExcel()}
+      />
     </div>
+  )
+  const stickyToolbar = (showFullscreen: boolean) => (
+    <div className="markdown-table-sticky-actions">
+      <div className="markdown-table-sticky-hotspot">{toolbar(showFullscreen)}</div>
+    </div>
+  )
+
+  return (
+    <>
+      <div className="markdown-table-wrapper">
+        {toolbar(true)}
+        {stickyToolbar(true)}
+        <div className="markdown-table-scroll">
+          <TableGrid node={node} />
+        </div>
+      </div>
+      {fullscreen ? (
+        <Modal
+          title={t('markdownTableFullscreenTitle')}
+          closable
+          className="markdown-table-dialog"
+          mainClassName="markdown-table-dialog-main"
+          onClose={() => setFullscreen(false)}
+        >
+          <div className="markdown-table-fullscreen">
+            {toolbar(false)}
+            <div className="markdown-table-fullscreen-scroller ds-markdown">
+              {stickyToolbar(false)}
+              <TableGrid node={node} />
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+    </>
   )
 })
 

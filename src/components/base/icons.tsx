@@ -67,6 +67,37 @@ export const IconCopyOutline16 = () => (
   </svg>
 )
 
+export const IconFullscreenOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M2.5 6V2.5H6M10 2.5H13.5V6M13.5 10V13.5H10M6 13.5H2.5V10"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+
+export const IconTableOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect
+      x="2"
+      y="2"
+      width="12"
+      height="12"
+      rx="1.5"
+      stroke="currentColor"
+      strokeWidth={1.3}
+    />
+    <path
+      d="M2.5 6H13.5M2.5 10H13.5M6 2.5V13.5M10 2.5V13.5"
+      stroke="currentColor"
+      strokeWidth={1.1}
+    />
+  </svg>
+)
+
 export const IconDarkOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path
